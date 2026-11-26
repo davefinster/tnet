@@ -1,0 +1,30 @@
+[package]
+name = "tnet"
+description = "Library for working with Tailscale tailnets through the Tailscale API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["tailscale", "tailnet", "api", "client"]
+categories = ["api-bindings", "network-programming"]
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff = { version = "1.0.3", features = ["serde"] }
+percent-encoding = "2.3.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+toml = "1.2.3"
+# `socks-proxy`: ureq takes a proxy from ALL_PROXY and HTTPS_PROXY whether or
+# not it can use it. Without this feature it connects straight to the API
+# when that proxy is a SOCKS one, and says nothing.
+ureq = { version = "3.5.2", features = ["json", "socks-proxy"] }
+
+[dev-dependencies]
+mockito = "1.7.2"
+tempfile = "3.27.0"

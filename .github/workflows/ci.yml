@@ -1,0 +1,156 @@
+# Builds and tests every push to main and every pull request, and once a
+# week checks the crates against the world as it now is: the newest
+# compilers, and the newest versions of their dependencies.
+#
+# The jobs are the ones Cargo's guide to continuous integration describes
+# (https://doc.rust-lang.org/cargo/guide/continuous-integration.html), with
+# the choices it leaves open made as follows.
+#
+#   test         "Getting started": build and test.  On stable and on beta,
+#                which says a release ahead that a compiler change breaks
+#                something.  Not on nightly, which breaks for reasons that
+#                are not this project's.  And on macOS, because release.yml
+#                ships macOS binaries that nothing else here runs.
+#
+#   msrv         "Verifying rust-version": that the crates compile with the
+#                Rust that Cargo.toml's `rust-version` promises.  Cargo
+#                tells anyone on an older one to upgrade, so the field is a
+#                claim to the people who install from crates.io.
+#
+#   warnings     "Checking for warnings": clippy, with warnings as errors,
+#                and rustfmt and rustdoc beside it.  On a pinned compiler,
+#                as the guide advises: every release has new warnings, and
+#                on a floating one this job would fail for that alone.
+#
+#   package      The dry run that the publishing chapter recommends: both
+#                crates packed as `cargo publish` would upload them, and
+#                built from that form.  It is where a file missing from a
+#                package shows up, before a tag depends on it.
+#
+#   latest-deps  "Verifying latest dependencies", as a scheduled job.
+#                `cargo install tnet-cli` ignores Cargo.lock unless given
+#                `--locked`, so what most people build is the newest
+#                versions the manifests allow, not the ones tested above.
+#
+# One caution from the guide applies: GitHub turns off the schedule of a
+# repository that has seen no activity for 60 days, and says so by email.
+#
+# Actions are pinned to a commit rather than a tag, and Dependabot
+# (.github/dependabot.yml) bumps the commit and the version comment together.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+# Supersede an older run on a pull request.  On main, let every run finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Named, so that a step stops when any command in a pipe fails.  The
+# default shell stops only on the last one.
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  # The compiler releases are built with (release.yml) and the devcontainer
+  # has (its mise.toml).  Move the three together.
+  PINNED_TOOLCHAIN: "1.100.0"
+
+jobs:
+  test:
+    name: test (${{ matrix.toolchain }}, ${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - toolchain: stable
+            runner: ubuntu-24.04
+          - toolchain: beta
+            runner: ubuntu-24.04
+          - toolchain: stable
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update ${{ matrix.toolchain }} && rustup default ${{ matrix.toolchain }}
+      # `--locked`: with the versions in Cargo.lock, and failing if the file
+      # is out of step with the manifests, as it is after a version bump
+      # that was not followed by a build.
+      - run: cargo build --verbose --locked
+      - run: cargo test --verbose --locked
+
+  # The guide's example gets cargo-hack from a third-party action to do
+  # this.  The three lines below do the same for this workspace: read the
+  # field, install that Rust, check everything with it.
+  msrv:
+    name: rust-version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check with the Rust that Cargo.toml promises
+        run: |
+          msrv=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')
+          rustup toolchain install "$msrv" --profile minimal --no-self-update
+          cargo +"$msrv" check --workspace --all-targets --locked
+
+  warnings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_WARNINGS: deny
+      RUSTDOCFLAGS: --deny warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$PINNED_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+      - run: cargo +"$PINNED_TOOLCHAIN" clippy --workspace --all-targets --all-features --keep-going --locked
+      - run: cargo +"$PINNED_TOOLCHAIN" fmt --all --check
+      # docs.rs builds these for the published library.
+      - run: cargo +"$PINNED_TOOLCHAIN" doc --workspace --no-deps --locked
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$PINNED_TOOLCHAIN" --profile minimal --no-self-update
+      - name: What each crate would upload
+        run: |
+          for crate in tnet tnet-cli; do
+            echo "== $crate"
+            cargo +"$PINNED_TOOLCHAIN" package --list --locked --package "$crate"
+          done
+      - run: cargo +"$PINNED_TOOLCHAIN" publish --dry-run --workspace --locked
+
+  # The guide's example runs on every push with `continue-on-error`, which
+  # keeps a dependency's bad release from blocking unrelated work but also
+  # hides it.  Here it runs weekly and is allowed to fail: a red scheduled
+  # run is an email, and nothing waits on it.
+  latest-deps:
+    name: latest dependencies
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Take the newest versions even where one asks for a newer Rust than
+      # `rust-version`: that is what the resolver gives someone installing
+      # with the current compiler.
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable && rustup default stable
+      - run: cargo update --verbose
+      - run: cargo build --verbose
+      - run: cargo test --verbose

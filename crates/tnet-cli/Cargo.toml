@@ -1,0 +1,36 @@
+[package]
+name = "tnet-cli"
+description = "Command line tool for Tailscale tailnets that are managed through the API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["tailscale", "tailnet", "cli"]
+categories = ["command-line-utilities", "network-programming"]
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "tnet"
+path = "src/main.rs"
+# The binary has the library's name, so its docs would be written over the
+# library's: both are `target/doc/tnet`. `cargo doc` is for the library.
+doc = false
+
+[dependencies]
+anstream = "1.0.0"
+anstyle = "1.0.14"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+jiff = "1.0.3"
+rpassword = "7.5.5"
+serde_json = "1.0.154"
+tnet.workspace = true
+unicode-width = "0.2.3"
+
+[dev-dependencies]
+mockito = "1.7.2"
+tempfile = "3.27.0"

@@ -1,0 +1,30 @@
+# Keeps the pins in .github/workflows, and the crates in Cargo.lock, from
+# going stale.
+version: 2
+updates:
+  # The workflows' actions are pinned to a commit rather than a tag, so
+  # nothing about them floats.  Without this entry they would stay frozen at
+  # those commits, security fixes included.  Dependabot rewrites the commit
+  # and the `# vX.Y.Z` comment beside it together, which is why that comment
+  # is there.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    open-pull-requests-limit: 3
+
+  # The crates the release binaries are built from, which are the versions
+  # in Cargo.lock.  One pull request a week moves them all, and ci.yml tests
+  # it.  Security fixes come through Dependabot alerts whatever this says;
+  # this is for keeping up with releases that are not security fixes.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      crates:
+        patterns: ["*"]
+    open-pull-requests-limit: 3

@@ -1,0 +1,225 @@
+# A tagged release: both crates to crates.io, and the `tnet` command as
+# binaries for Linux and macOS, on amd64 and arm64, on a GitHub release with
+# a SHA256SUMS to check a download against.
+#
+# Rust does not build all four from one runner the way Go would.  The TLS
+# library (ring) has C and assembly in it, so each target needs a C compiler
+# for that target.  Linux is built natively, one runner per architecture.
+# macOS is built on one Apple Silicon runner, whose Xcode compiles for Intel
+# as readily as for itself.
+#
+# The Linux binaries are linked statically against musl, so they run on any
+# distribution whatever C library it has.  Linked against glibc they would
+# need at least the version the runner has.
+#
+# The macOS binaries are not signed with a Developer ID or notarized.  The
+# arm64 one carries the ad hoc signature the linker gives every arm64 binary,
+# which is all macOS asks of one that did not come through a browser.  One
+# that did is quarantined: `xattr -d com.apple.quarantine tnet-darwin-arm64`.
+#
+# To cut a release: set the version in Cargo.toml, in [workspace.package] and
+# in the `tnet` line under [workspace.dependencies]; build once, so that
+# Cargo.lock follows; commit; and push a tag of that version with a `v` in
+# front (v0.2.0).  The tag and the version have to agree because crates.io
+# and `tnet --version` both go by Cargo.toml, not the tag.  A build whose
+# tag says otherwise fails before anything is published.
+#
+# The order is build, crates.io, GitHub release.  Nothing is published
+# unless all four binaries build.  crates.io comes before the release
+# because it is the step that cannot be taken back: a version there can
+# never be replaced or removed, while a release can be deleted and made
+# again.  A run that failed part of the way can be run again: versions that
+# are already on crates.io are left alone.
+#
+# crates.io is reached by Trusted Publishing (https://crates.io/docs/trusted-publishing),
+# so there is no token to store.  The job proves to crates.io which
+# repository and workflow it is, and is handed a token that lasts half an
+# hour.  That takes setting up once, per crate, by an owner: publish the
+# first version by hand (`cargo publish --workspace`, with an API token from
+# crates.io), then in each crate's Settings > Trusted Publishing add this
+# repository and the workflow file name, release.yml.  Until then the
+# crates.io job fails, and no release is made.
+#
+# Run by hand (workflow_dispatch), this builds all four and keeps them as
+# workflow artifacts, publishing nothing: the way to try a change to this
+# file.
+#
+# Actions are pinned to a commit rather than a tag: a tag can be moved, and
+# these jobs can publish to crates.io and write to this repository.
+# Dependabot (.github/dependabot.yml) bumps the commit and the version
+# comment together.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Named, so that a step stops when any command in a pipe fails.  The
+# default shell stops only on the last one.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # rustup's own variable: every cargo and rustc below uses this toolchain.
+  # It is the one the devcontainer has (its mise.toml), so a release is built
+  # with the compiler the code was written against.
+  RUSTUP_TOOLCHAIN: "1.100.0"
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    strategy:
+      # Let the others finish when one fails, to see everything that is wrong
+      # in one run.  Nothing is published unless all four succeed.
+      fail-fast: false
+      matrix:
+        include:
+          - asset: tnet-linux-amd64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - asset: tnet-linux-arm64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - asset: tnet-darwin-arm64
+            target: aarch64-apple-darwin
+            runner: macos-26
+          - asset: tnet-darwin-amd64
+            target: x86_64-apple-darwin
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ASSET: ${{ matrix.asset }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The runner images have rustup.  `--target` adds the standard library
+      # for the target, which is all a cross build to Intel macOS needs.
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET" --no-self-update
+
+      - name: Check the tag against Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "tnet-cli") | .version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml has version $version, which is what tnet --version would report. Tag v$version, or change Cargo.toml."
+            exit 1
+          fi
+
+      # musl-gcc, for the C in ring.  rustc links the rest itself.
+      - name: Install the musl C compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+
+      - name: Build
+        run: cargo build --release --locked --package tnet-cli --target "$TARGET"
+
+      - name: Stage the binary
+        run: |
+          mkdir dist
+          cp "target/$TARGET/release/tnet" "dist/$ASSET"
+          file "dist/$ASSET"
+
+      # A Linux binary that is not static would still pass every other check
+      # here and then fail on a machine with another C library.
+      - name: Check that it is static
+        if: runner.os == 'Linux'
+        run: file "dist/$ASSET" | grep -E 'static(ally|-pie) linked'
+
+      # Not the Intel macOS binary: the runner is Apple Silicon.
+      - name: Check that it runs
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: |
+          "dist/$ASSET" --version
+          "dist/$ASSET" --help > /dev/null
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: crates.io
+    if: github.ref_type == 'tag'
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # the proof of identity that crates.io exchanges for a token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+
+      # crates.io's index has a file per crate, with a line of JSON for each
+      # version published.  A crate that was never published has no file.
+      - name: See what is left to publish
+        id: todo
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          packages=()
+          for crate in tnet tnet-cli; do
+            index=$(curl --fail --silent "https://index.crates.io/${crate:0:2}/${crate:2:2}/$crate" || true)
+            if grep --quiet "\"vers\":\"$version\"" <<< "$index"; then
+              echo "$crate $version is already on crates.io"
+            else
+              packages+=(--package "$crate")
+            fi
+          done
+          echo "packages=${packages[*]}" >> "$GITHUB_OUTPUT"
+
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+        if: steps.todo.outputs.packages != ''
+
+      # Given both, cargo publishes the library first and waits for
+      # crates.io to list it, since the command line depends on it.
+      - name: Publish
+        if: steps.todo.outputs.packages != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          PACKAGES: ${{ steps.todo.outputs.packages }}
+        run: |
+          # Unquoted on purpose: it is a list of arguments.
+          # shellcheck disable=SC2086
+          cargo publish --locked $PACKAGES
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # the release and its assets
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: tnet-*
+          merge-multiple: true
+
+      # No checkout in this job, so gh is told which repository it is in.
+      - name: Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum tnet-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" tnet-* SHA256SUMS \
+            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

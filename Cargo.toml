@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/tnet", "crates/tnet-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/davefinster/tnet"
+readme = "README.md"
+
+# The library, as the command line depends on it. `path` is what a build in
+# this workspace uses. `version` is what crates.io records in its place, so
+# it moves with the version above: cargo refuses to build while the two
+# disagree.
+[workspace.dependencies]
+tnet = { path = "crates/tnet", version = "0.1.0" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
