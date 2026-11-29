@@ -101,6 +101,15 @@ impl Tnet {
         self.config.save(&self.config_path())
     }
 
+    /// Reads the config from its file again, for a program that stays
+    /// open while another tnet may change the file. Changes made to
+    /// [`Tnet::config`] directly and not saved are dropped. If the file
+    /// cannot be read, the config stays as it was.
+    pub fn reload(&mut self) -> Result<()> {
+        self.config = Config::load(&self.config_path())?;
+        Ok(())
+    }
+
     /// Changes the config and writes it to its file, as one step.
     ///
     /// `change` is a closure that is handed the config to change. That is
@@ -408,6 +417,21 @@ mod tests {
         assert_eq!(credential_names(&second), ["one", "two"]);
         let reopened = Tnet::open_at(home.path()).unwrap();
         assert_eq!(credential_names(&reopened), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_reload_sees_what_another_tnet_wrote() {
+        let home = tempfile::tempdir().unwrap();
+        let mut long_lived = Tnet::open_at(home.path()).unwrap();
+        let mut other = Tnet::open_at(home.path()).unwrap();
+        other
+            .update(|config| config.add_credential("one", api_key("tskey-api-1"), false))
+            .unwrap();
+        assert!(long_lived.config.auth.is_empty());
+
+        long_lived.reload().unwrap();
+
+        assert_eq!(credential_names(&long_lived), ["one"]);
     }
 
     #[test]

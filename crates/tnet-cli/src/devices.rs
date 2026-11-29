@@ -110,14 +110,8 @@ pub fn list(tnet: &Tnet, args: ListArgs) -> anyhow::Result<ExitCode> {
 
         if args.json {
             json_out.insert(name, serde_json::to_value(&devices)?);
-        } else if total == 0 {
-            println!("No devices.");
         } else {
-            if !devices.is_empty() {
-                print!("{}", device_table(&devices, now).render());
-                println!();
-            }
-            println!("{}", summary(&devices, total, now));
+            print_list(&devices, total, now);
         }
     }
 
@@ -138,6 +132,21 @@ pub fn list(tnet: &Tnet, args: ListArgs) -> anyhow::Result<ExitCode> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// Prints devices as a table, with a line under it that sums them up.
+/// `total` is how many devices the tailnet has, of which `devices` may be
+/// only some.
+pub fn print_list(devices: &[Device], total: usize, now: Timestamp) {
+    if total == 0 {
+        println!("No devices.");
+        return;
+    }
+    if !devices.is_empty() {
+        print!("{}", device_table(devices, now).render());
+        println!();
+    }
+    println!("{}", summary(devices, total, now));
 }
 
 fn device_table(devices: &[Device], now: Timestamp) -> Table {
@@ -377,7 +386,7 @@ pub fn show(tnet: &Tnet, args: ShowArgs) -> anyhow::Result<ExitCode> {
 }
 
 /// Lays a device out the way the admin console's machine page does.
-fn device_page(
+pub fn device_page(
     tailnet: &str,
     device: &Device,
     attributes: Result<&PostureAttributes, &Error>,

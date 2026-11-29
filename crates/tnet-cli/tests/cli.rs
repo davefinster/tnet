@@ -5,7 +5,7 @@
 //! an API-only tailnet that opens only to its own client. Where a test says
 //! so, the org-level client may also act in the API-only tailnet.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -1360,4 +1360,194 @@ fn minting_for_every_tailnet_covers_one_pointed_back_at_its_discoverer() {
         run.stdout
     );
     created.assert();
+}
+
+#[test]
+fn the_shell_walks_tailnets_and_devices_as_directories() {
+    let sandbox = Sandbox::with_organization();
+    sandbox.set_up();
+
+    // Commands are piped in, one to a line. Nothing after `exit` is run.
+    let session = "ls\ncd prod\npwd\nls\ncat web\ncd db\npwd\nls -l\nls /example.org\nexit\npwd\n";
+    let run = sandbox
+        .tnet_with_input(&["shell"], session)
+        .expect_success();
+
+    // `ls` at the root: the tailnets.
+    run.expect_line("NAME ID DISPLAY NAME CREDENTIAL CREATED")
+        .expect_line("example.org ThomeCNTRL example.org org (discovered it) 2024-02-10")
+        .expect_line("production TprodCNTRL Production prod 2026-08-31")
+        // `cd prod` went to the tailnet whose name starts so.
+        .expect_line("/production")
+        // `ls` in a tailnet: its devices.
+        .expect_line("web 100.64.0.1 linux 1.80.2 tag:web ● connected ssh, expiry disabled")
+        .expect_line("2 devices · 1 connected · 1 offline · 1 with an update available")
+        // `cat web`: the device in full.
+        .expect_line("web ● Connected · ssh · expiry disabled")
+        .expect_line("web.tail-prod.ts.net · tailnet production")
+        .expect_line("custom:tier frontend")
+        // `cd db` and `ls`: the same for the device the shell is in.
+        .expect_line("/production/db")
+        .expect_line("db ○ Offline · update available · expiry disabled")
+        // `ls` of another directory.
+        .expect_line(
+            "laptop 100.64.0.1 macOS 1.80.2 amelie@example.org ● connected expiry disabled",
+        );
+    assert_eq!(
+        run.stdout.matches("/production").count(),
+        2,
+        "{}",
+        run.stdout
+    );
+    assert_eq!(run.stderr, "");
+}
+
+#[test]
+fn the_shell_reads_what_it_shows_and_finds_its_way_from_what_it_read() {
+    let mut sandbox = Sandbox::new();
+    sandbox.oauth_client("kORGCNTRL", ORG_SECRET, "org-token");
+    sandbox.get(
+        "org-token",
+        "/organizations/-/tailnets",
+        200,
+        json!({"tailnets": [{"id": "ThomeCNTRL", "displayName": "home"}]}),
+    );
+    sandbox.get(
+        "org-token",
+        "/device/n1CNTRL/attributes",
+        200,
+        json!({"attributes": {}}),
+    );
+    sandbox
+        .tnet_with_input(&["auth", "add", "org"], ORG_SECRET)
+        .expect_success();
+    sandbox.tnet(&["discover"]).expect_success();
+    let devices_are_read = |sandbox: &mut Sandbox, times: usize| {
+        sandbox
+            .api
+            .mock("GET", "/tailnet/ThomeCNTRL/devices")
+            .match_query(Matcher::Any)
+            .with_body(
+                json!({"devices": [device("n1CNTRL", "web.tail-home.ts.net", json!({}))]})
+                    .to_string(),
+            )
+            .expect(times)
+            .create()
+    };
+
+    // `ls` and `cat` each ask the API. The `cd`s between them do not: they
+    // go by the list that `ls` read.
+    let read = devices_are_read(&mut sandbox, 3);
+    sandbox
+        .tnet_with_input(
+            &["shell"],
+            "cd home\nls\ncd web\ncd ..\ncat web\ncd web\nls\n",
+        )
+        .expect_success();
+    read.assert();
+    read.remove();
+
+    // A command that has to read the list to find the device shows the
+    // device from that list.
+    let read = devices_are_read(&mut sandbox, 1);
+    sandbox
+        .tnet_with_input(&["shell"], "cat home/web\n")
+        .expect_success()
+        .expect_line("web.tail-home.ts.net · tailnet home");
+    read.assert();
+    read.remove();
+
+    // A name that is not in the list the shell has may be new, so the list
+    // is read again before the name is given up on.
+    let read = devices_are_read(&mut sandbox, 2);
+    let run = sandbox
+        .tnet_with_input(&["shell"], "cd home/web\ncd /home/new\npwd\n")
+        .expect_success();
+    assert!(
+        run.stderr.contains("no device matches 'new'"),
+        "{}",
+        run.stderr
+    );
+    run.expect_line("/home/web");
+    read.assert();
+}
+
+#[test]
+fn the_shell_goes_on_after_an_error_and_ends_with_the_last_result() {
+    let sandbox = Sandbox::with_organization();
+    sandbox.set_up();
+
+    let session = "cd nowhere\ncat production\ncd production/web/deeper\ncat production/nothing\nfrobnicate\n";
+    let run = sandbox
+        .tnet_with_input(&["shell"], session)
+        .expect_failure();
+    for expected in [
+        "error: there is no tailnet matching 'nowhere'",
+        "hint: Known tailnets: example.org, production.",
+        "error: 'production' is not a device; `ls production` lists what is in it",
+        "error: 'web' is a device, and there is nothing under a device",
+        "error: no device matches 'nothing'",
+        "error: there is no command 'frobnicate'; `help` lists the ones there are",
+    ] {
+        assert!(
+            run.stderr.contains(expected),
+            "missing {expected:?} in:\n{}",
+            run.stderr
+        );
+    }
+
+    // A command that works after one that did not is what the shell ends on.
+    sandbox
+        .tnet_with_input(&["shell"], "cd nowhere\npwd\n")
+        .expect_success()
+        .expect_line("/");
+}
+
+#[test]
+fn the_shell_sees_a_credential_that_was_added_while_it_was_open() {
+    let mut sandbox = Sandbox::with_organization();
+    sandbox.org_asks_for_production(403, json!({"message": "access denied"}));
+    sandbox
+        .tnet_with_input(&["auth", "add", "org"], ORG_SECRET)
+        .expect_success();
+    sandbox.tnet(&["discover"]).expect_success();
+
+    let mut shell = sandbox.command(&["shell"]).spawn().unwrap();
+    let mut input = shell.stdin.take().unwrap();
+    let mut errors = BufReader::new(shell.stderr.take().unwrap());
+
+    // The tailnet does not open to the credential that found it. Going into
+    // it works all the same, and listing it says what to do. The last line
+    // is one that always fails, so that reading up to its error is reading
+    // everything the lines before it had to say.
+    input.write_all(b"cd production\nls\nfrobnicate\n").unwrap();
+    let mut said = String::new();
+    while !said.contains("no command 'frobnicate'") {
+        let read = errors.read_line(&mut said).unwrap();
+        assert_ne!(read, 0, "the shell ended early:\n{said}");
+    }
+    assert!(said.contains("error: tailnet 'production':"), "{said}");
+    assert!(
+        said.contains("tnet auth add <name> --tailnet production"),
+        "{said}"
+    );
+
+    // The hint is followed in another terminal.
+    sandbox
+        .tnet(&[
+            "auth",
+            "add",
+            "prod",
+            "env:PROD_SECRET",
+            "--tailnet",
+            "production",
+        ])
+        .expect_success();
+
+    // The shell that gave the hint goes on from there.
+    input.write_all(b"ls\n").unwrap();
+    drop(input);
+    Run::from(shell.wait_with_output().unwrap())
+        .expect_success()
+        .expect_line("web 100.64.0.1 linux 1.80.2 tag:web ● connected ssh, expiry disabled");
 }

@@ -144,7 +144,7 @@ pub fn run(tnet: &mut Tnet, command: Command) -> anyhow::Result<ExitCode> {
     // config as it is in the file now and writes it back. What was done is
     // said only after that, when it is true.
     match command {
-        Command::List => return list(tnet),
+        Command::List => print_list(tnet),
         Command::Use { tailnet } => {
             let name = tnet.update(|config| {
                 let name = config.find_tailnet(&tailnet)?.to_string();
@@ -175,11 +175,12 @@ pub fn run(tnet: &mut Tnet, command: Command) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn list(tnet: &Tnet) -> anyhow::Result<ExitCode> {
+/// Prints the known tailnets as a table.
+pub fn print_list(tnet: &Tnet) {
     let config = &tnet.config;
     if config.tailnets.is_empty() {
         println!("No tailnets yet. `tnet discover` asks the API for them.");
-        return Ok(ExitCode::SUCCESS);
+        return;
     }
 
     // With one tailnet there is nothing to choose between: it is the default.
@@ -209,5 +210,4 @@ fn list(tnet: &Tnet) -> anyhow::Result<ExitCode> {
         ]);
     }
     print!("{}", table.render());
-    Ok(ExitCode::SUCCESS)
 }

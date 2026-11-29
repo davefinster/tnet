@@ -3,6 +3,7 @@
 
 mod auth;
 mod devices;
+mod shell;
 mod tailnets;
 mod ui;
 
@@ -24,6 +25,7 @@ use tnet::{Credential, Error, Tnet};
         tnet discover\n  \
         tnet devices -t <tailnet>\n  \
         tnet device <name> -t <tailnet>\n\n\
+        `tnet shell` walks through the same tailnets and devices with ls, cd and cat.\n\n\
         Credentials and the list of tailnets are kept in ~/.tnet (or $TNET_HOME)."
 )]
 struct Cli {
@@ -50,6 +52,21 @@ enum Command {
     Devices(devices::ListArgs),
     /// Show everything about one device
     Device(devices::ShowArgs),
+    /// Walk through the tailnets and their devices with ls, cd and cat
+    #[command(
+        long_about = "Walk through the tailnets and their devices with ls, cd and cat.\n\n\
+            Starts a prompt on a pretend file system. The root directory holds the known \
+            tailnets. A tailnet holds its devices, and a device can be shown with `cat` or \
+            entered with `cd`:\n\n  \
+            ls                    the tailnets\n  \
+            cd production         into a tailnet\n  \
+            ls                    its devices\n  \
+            cat web               a device in full\n  \
+            cd web                into the device, where `ls` shows the same\n\n\
+            `help` at the prompt lists the commands. Commands can also be piped in, one to a \
+            line."
+    )]
+    Shell,
 }
 
 /// Which tailnet a command acts on. Shared by the device commands.
@@ -115,6 +132,7 @@ fn run(tnet: &mut Tnet, cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Devices(args) => devices::list(tnet, args),
         Command::Device(args) => devices::show(tnet, args),
+        Command::Shell => shell::run(tnet),
     }
 }
 

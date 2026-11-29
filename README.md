@@ -7,7 +7,8 @@ It is made for [API-only tailnets](https://tailscale.com/docs/features/tailnet-c
 tailnets an organization creates through the API, which have no users and do
 not appear in the admin console. `tnet` finds an organization's tailnets,
 remembers which credential opens each one, lists their devices, and shows a
-device the way the console's machine page would.
+device the way the console's machine page would. `tnet shell` does the same
+at a prompt, with the tailnets as directories to `cd` into.
 
 ## Getting started
 
@@ -49,6 +50,7 @@ can be left off.
 | `tnet tailnets use\|set-auth\|rename\|remove` | Sets the default, changes a tailnet's credential or name, or forgets it. |
 | `tnet devices` (`tnet ls`) | Lists a tailnet's devices with their status. `-A` covers every tailnet. |
 | `tnet device <device>` | Shows one device in full. |
+| `tnet shell` | Walks through the tailnets and their devices at a prompt, with `ls`, `cd` and `cat`. |
 
 Wherever a tailnet is named, its name, ID, display name, or the start of its
 name will do. A device can be named by machine name, MagicDNS name,
@@ -56,6 +58,68 @@ Tailscale address or node ID, or by the start of its name.
 
 `tnet devices` takes `--online`, `--offline` and `--tag <tag>`. Both device
 commands take `--json`, which prints the devices as the API describes them.
+
+## The shell
+
+`tnet shell` starts a prompt on a pretend file system. The root directory
+holds the known tailnets, and each tailnet holds its devices. A device is a
+file and a directory at once: `cat` shows it, and so does `ls` after a `cd`
+into it.
+
+```
+$ tnet shell
+tnet:/> ls
+  NAME        ID            DISPLAY NAME  CREDENTIAL  CREATED
+  production  T123456CNTRL  Production    prod        2026-08-31
+  staging     T234567CNTRL  Staging       stage       2026-09-14
+tnet:/> cd production
+tnet:/production> ls
+NAME  ADDRESS     OS     VERSION  OWNER    LAST SEEN    NOTES
+db    100.64.0.2  linux  1.80.2   tag:db   3d ago       update available
+web   100.64.0.1  linux  1.80.2   tag:web  ● connected  ssh
+
+2 devices · 1 connected · 1 offline · 1 with an update available
+tnet:/production> cat web
+web  ● Connected · ssh
+web.tail1234.ts.net · tailnet production
+…
+tnet:/production> cd db
+tnet:/production/db> ls
+db  ○ Offline · update available
+db.tail1234.ts.net · tailnet production
+…
+```
+
+| Command | What it does |
+| --- | --- |
+| `ls [path]` | Lists the tailnets, a tailnet's devices, or a device's details: whatever the path leads to, or the current directory. |
+| `cd [path]` | Goes to a tailnet or into a device. `cd` alone goes to `/`, and `cd -` to where the shell was before. |
+| `cat <device>` | Shows a device in full, as `tnet device` does. |
+| `pwd`, `help` | Says where the shell is, or lists these commands. |
+| `exit`, `quit`, Ctrl-D | Leaves. |
+
+A path is written as in a file system: `web`, `../staging`,
+`/production/web`. Each step names a tailnet or a device as the other
+commands do, so the start of a name will do, and a device can also be given
+by its address or node ID. Tab completes a command, a tailnet or a device,
+the arrow keys go through the lines typed before, and Ctrl-C drops the line
+being typed.
+
+`ls` and `cat` ask the API each time, so what they show is current. `cd` and
+Tab go by the list of devices that was last read, and read it only if there
+is none, or if the name is not in it.
+
+The shell reads `config.toml` again before each command. When an error
+suggests running another tnet command, such as `tnet auth mint production`,
+run it in another terminal and carry on in the shell.
+
+Commands can be piped in, one to a line, and nothing is prompted for then.
+Like `sh`, the shell goes on after a command that fails, and exits with the
+result of the last one:
+
+```sh
+printf 'cd production\nls\n' | tnet shell
+```
 
 ## Credentials
 
